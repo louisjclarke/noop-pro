@@ -6,7 +6,7 @@ name: NOOP Pro tests
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, 'nooppro/**']
     paths:
       - 'Packages/StrandAnalytics/**'
       - 'Packages/StrandGlucose/**'

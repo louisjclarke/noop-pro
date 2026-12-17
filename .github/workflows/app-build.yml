@@ -9,6 +9,9 @@
 name: App build (macOS + iOS)
 
 on:
+  # NOOP Pro: also build feature branches pushed as nooppro/** (no PR needed on the fork).
+  push:
+    branches: ['nooppro/**']
   pull_request:
     branches: [main]
     paths:
