@@ -244,9 +244,13 @@ public enum AutonomicStress {
         for local in hrBy.keys.sorted() where isWaking(local) {
             let hrs = hrBy[local] ?? []
             let meanHR = hrs.count >= minEpochHRSamples ? hrs.reduce(0, +) / Double(hrs.count) : nil
-            let act = actBy[local]
-            let activity = (act?.n ?? 0) > 0 ? act!.sum / Double(act!.n) : nil
-            let activeFrac = (act?.n ?? 0) > 0 ? Double(act!.active) / Double(act!.n) : 0
+            var activity: Double? = nil
+            var activeFrac: Double = 0
+            if let act = actBy[local], act.n > 0 {
+                let count = Double(act.n)
+                activity = act.sum / count
+                activeFrac = Double(act.active) / count
+            }
             raws.append(Raw(local: local, meanHR: meanHR, activity: activity, activeFrac: activeFrac,
                             hrv: trustedHRV(rrBy[local] ?? [])))
         }
@@ -281,9 +285,14 @@ public enum AutonomicStress {
                 slopeFitted = true
             }
         }
-        func expected(_ a: Double?) -> Double { floor + (hasGravity ? slope * max(0, (a ?? rest) - rest) : 0) }
+        func expected(_ a: Double?) -> Double {
+            guard hasGravity else { return floor }
+            let above: Double = Swift.max(0.0, (a ?? rest) - rest)
+            return floor + slope * above
+        }
         func isStill(_ r: Raw) -> Bool {
-            hasGravity && r.activeFrac < stillActiveFraction && (r.activity ?? .infinity) <= rest + stillActivityDelta
+            guard hasGravity, r.activeFrac < stillActiveFraction, let a = r.activity else { return false }
+            return a <= rest + stillActivityDelta
         }
 
         // 3) HRV reference: ln-RMSSD of still, trusted epochs whose HR is at its expected level.
@@ -336,18 +345,19 @@ public enum AutonomicStress {
                 epochs.append(unscored(.recovering))
                 continue
             }
-            let hrTerm = excess / sigma
+            let hrTerm: Double = excess / sigma
             var hrvTerm = 0.0
             var usedRMSSD: Double?
             var quality = 0.0
             if let ref = lnRef, isStill(r), let v = r.hrv {
-                let z = min(max((ref - log(v.rmssd)) / lnSpread, -maxHRVZ), maxHRVZ)
+                let rawZ: Double = (ref - log(v.rmssd)) / lnSpread
+                let z: Double = Swift.min(Swift.max(rawZ, -maxHRVZ), maxHRVZ)
                 hrvTerm = hrvWeight * v.quality * z
                 usedRMSSD = v.rmssd
                 quality = v.quality
             }
             let level = DaytimeStress.squash(hrTerm + hrvTerm)
-            let total = abs(hrTerm) + abs(hrvTerm)
+            let total: Double = abs(hrTerm) + abs(hrvTerm)
             epochs.append(Epoch(startTs: wall, localMinute: minute, state: State.forLevel(level), level: level,
                                 meanHR: h, expectedHR: exp, excessHR: excess, rmssd: usedRMSSD,
                                 hrvQuality: quality, activity: r.activity,
@@ -368,11 +378,19 @@ public enum AutonomicStress {
 
         let scored = epochs.filter { $0.level != nil }
         let levels = scored.compactMap(\.level)
-        let dayMean = levels.isEmpty ? nil : levels.reduce(0, +) / Double(levels.count)
-        let load = levels.isEmpty ? nil
-            : levels.map { max(0, $0 - 1.5) / 1.5 }.reduce(0, +) / Double(levels.count) * 100
-        let hrvCoverage = scored.isEmpty ? 0
-            : Double(scored.filter { $0.rmssd != nil }.count) / Double(scored.count)
+        // Spelled out with explicit types: the one-expression forms exceeded the type checker's time limit
+        // on the Xcode 16 toolchain.
+        let n = Double(levels.count)
+        var levelSum = 0.0
+        var aboveSum = 0.0
+        for l in levels {
+            levelSum += l
+            aboveSum += Swift.max(0.0, l - 1.5) / 1.5
+        }
+        let dayMean: Double? = levels.isEmpty ? nil : levelSum / n
+        let load: Double? = levels.isEmpty ? nil : aboveSum / n * 100.0
+        let withHRV = Double(scored.filter { $0.rmssd != nil }.count)
+        let hrvCoverage: Double = scored.isEmpty ? 0.0 : withHRV / Double(scored.count)
 
         // Episodes: runs of stressed epochs that are also adjacent in time.
         var episodes: [Episode] = []
@@ -384,8 +402,10 @@ public enum AutonomicStress {
                   epochs[j + 1].startTs - epochs[j].startTs == epochSeconds { j += 1 }
             if j - i + 1 >= minEpisodeEpochs {
                 let run = epochs[i...j]
-                let lv = run.compactMap(\.level)
-                let ex = run.compactMap(\.excessHR)
+                let lv: [Double] = run.compactMap(\.level)
+                let ex: [Double] = run.compactMap(\.excessHR)
+                let lvMean: Double = lv.isEmpty ? 0 : lv.reduce(0.0, +) / Double(lv.count)
+                let exMean: Double = ex.isEmpty ? 0 : ex.reduce(0.0, +) / Double(ex.count)
                 let end = epochs[j].startTs + epochSeconds
                 var settle: Int?
                 var k = j + 1
@@ -395,8 +415,8 @@ public enum AutonomicStress {
                 }
                 episodes.append(Episode(startTs: epochs[i].startTs, endTs: end,
                                         peakLevel: lv.max() ?? 0,
-                                        meanLevel: lv.reduce(0, +) / Double(max(lv.count, 1)),
-                                        meanExcessHR: ex.reduce(0, +) / Double(max(ex.count, 1)),
+                                        meanLevel: lvMean,
+                                        meanExcessHR: exMean,
                                         settleMinutes: settle))
             }
             i = j + 1
@@ -447,8 +467,9 @@ public enum AutonomicStress {
         guard let rmssd = res.rmssd, rmssd > 0, res.nClean >= minHRVBeats, res.nInput > 0 else { return nil }
         let cleanFrac = Double(res.nClean) / Double(res.nInput)
         guard cleanFrac >= minCleanFraction else { return nil }
-        let quality = min(1, Double(res.nClean) / Double(fullQualityBeats))
-            * min(1, (cleanFrac - minCleanFraction) / (1 - minCleanFraction) * 0.5 + 0.5)
+        let countPart: Double = Swift.min(1.0, Double(res.nClean) / Double(fullQualityBeats))
+        let cleanPart: Double = Swift.min(1.0, (cleanFrac - minCleanFraction) / (1.0 - minCleanFraction) * 0.5 + 0.5)
+        let quality: Double = countPart * cleanPart
         return (rmssd, quality)
     }
 

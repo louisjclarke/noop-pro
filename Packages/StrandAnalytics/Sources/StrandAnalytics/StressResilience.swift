@@ -82,32 +82,40 @@ public enum StressResilience {
         let scoredDays = window.filter { $0.scoredMinutes >= AutonomicStress.minVerdictMinutes }
         guard scoredDays.count >= minDays else { return nil }
 
-        let balance = scoredDays.map { d -> Double in
-            0.5 + 0.5 * Double(d.restorativeMinutes - d.stressedMinutes) / Double(d.scoredMinutes)
-        }.reduce(0, +) / Double(scoredDays.count)
+        var balanceSum = 0.0
+        for d in scoredDays {
+            let net = Double(d.restorativeMinutes - d.stressedMinutes)
+            balanceSum += 0.5 + 0.5 * net / Double(d.scoredMinutes)
+        }
+        let balance: Double = balanceSum / Double(scoredDays.count)
 
         let ref = referenceNightlyHRV.filter { $0.isFinite && $0 > 0 }.map { log($0) }
         let nights = window.compactMap(\.nightlyHRV).filter { $0.isFinite && $0 > 0 }.map { log($0) }
         var overnight = 0.5
         var referenced = false
         if ref.count >= minReferenceNights, !nights.isEmpty {
-            let m = ref.reduce(0, +) / Double(ref.count)
-            let sd = (ref.map { ($0 - m) * ($0 - m) }.reduce(0, +) / Double(ref.count)).squareRoot()
-            let spread = max(sd, 0.05)
-            let z = nights.map { ($0 - m) / spread }.reduce(0, +) / Double(nights.count)
+            let m: Double = ref.reduce(0.0, +) / Double(ref.count)
+            var sq = 0.0
+            for x in ref { sq += (x - m) * (x - m) }
+            let spread: Double = Swift.max((sq / Double(ref.count)).squareRoot(), 0.05)
+            var zSum = 0.0
+            for x in nights { zSum += (x - m) / spread }
+            let z: Double = zSum / Double(nights.count)
             overnight = 1 / (1 + exp(-overnightSteepness * z))
             referenced = true
         }
 
         let settle = AutonomicStress.median(window.compactMap(\.medianSettleMinutes))
-        let bounce = settle.map {
-            min(max(1 - ($0 - bestSettleMinutes) / (worstSettleMinutes - bestSettleMinutes), 0), 1)
+        var bounce: Double? = nil
+        if let settle {
+            let frac: Double = (settle - bestSettleMinutes) / (worstSettleMinutes - bestSettleMinutes)
+            bounce = Swift.min(Swift.max(1.0 - frac, 0.0), 1.0)
         }
 
         var num = weightBalance * balance + weightOvernight * overnight
         var den = weightBalance + weightOvernight
         if let bounce { num += weightBounce * bounce; den += weightBounce }
-        let score = min(max(num / den * 100, 0), 100)
+        let score: Double = Swift.min(Swift.max(num / den * 100.0, 0.0), 100.0)
         return Result(score: score, level: .forScore(score), daytimeBalance: balance,
                       overnightRecovery: overnight, bounceBack: bounce, daysUsed: scoredDays.count,
                       overnightReferenced: referenced)

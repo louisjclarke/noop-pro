@@ -125,8 +125,8 @@ struct AutonomicStressCard: View {
     private var strip: some View {
         VStack(spacing: 4) {
             GeometryReader { geo in
-                let n = max(result.epochs.count, 1)
-                let w = geo.size.width / CGFloat(n)
+                let n: Int = Swift.max(result.epochs.count, 1)
+                let w: CGFloat = geo.size.width / CGFloat(n)
                 HStack(spacing: 0) {
                     ForEach(Array(result.epochs.enumerated()), id: \.offset) { _, e in
                         Rectangle()
@@ -230,13 +230,16 @@ struct AutonomicStressCard: View {
     }
 
     private func componentBar(_ title: LocalizedStringKey, _ v: Double) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
+        let share: Double = Swift.min(Swift.max(v, 0.0), 1.0)
+        // High share = good, so it is drawn at the calm end of the stress ramp.
+        let tint: Color = StressRamp.color(3.0 * (1.0 - share))
+        return VStack(alignment: .leading, spacing: 3) {
             Text(title).font(StrandFont.caption).foregroundStyle(StrandPalette.textSecondary)
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
                     Capsule().fill(StrandPalette.hairline)
-                    Capsule().fill(StressRamp.color(3 * (1 - min(max(v, 0), 1))))
-                        .frame(width: geo.size.width * CGFloat(min(max(v, 0), 1)))
+                    Capsule().fill(tint)
+                        .frame(width: geo.size.width * CGFloat(share))
                 }
             }
             .frame(height: 6)
