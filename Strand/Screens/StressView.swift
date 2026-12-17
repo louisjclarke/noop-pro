@@ -65,6 +65,12 @@ struct StressView: View {
     /// Frequency-domain HRV bands (LF / HF / LF-HF / total power).
     @State private var freqHRV: HRVFreqDomain.Bands?
 
+    /// NOOP Pro: today's 15-minute stress states (`AutonomicStress`) from the SAME streams the timeline
+    /// reads, plus the two-week resilience read built on them. Additive; neither feeds the 0–3 score.
+    @State private var autonomic: AutonomicStress.Result?
+    @State private var resilience: StressResilience.Result?
+    @State private var resilienceLoaded = false
+
     /// Cached StressModel + the input signature it was built from. Rebuilding the
     /// model is expensive (z-score derivation + per-day date parsing over the full
     /// history), so we recompute it only when its inputs actually change — NOT on
@@ -125,6 +131,7 @@ struct StressView: View {
             daytime = .empty
             stressIndex = nil
             freqHRV = nil
+            autonomic = nil
             return
         }
         guard let rr = await StressLoadCancellation.read({
@@ -179,6 +186,18 @@ struct StressView: View {
         if case .baselineRelative = mode { daytimeUsesPersonalBaseline = true }
         else { daytimeUsesPersonalBaseline = false }
 
+        // NOOP Pro stress states: the same streams, scored in 15-minute epochs with movement-corrected
+        // heart rate and quality-gated HRV. The personal daytime floor rides along when the lens has one.
+        let personalFloor: Double?
+        if case .baselineRelative(let hrBase, _) = mode { personalFloor = hrBase.baseline } else { personalFloor = nil }
+        guard let states = await StressLoadCancellation.read({
+            await runUnescalated(priority: .userInitiated) {
+                AutonomicStress.analyze(hr: hr, rr: rr, gravity: gravity, tzOffsetSeconds: tz,
+                                        personalFloorHR: personalFloor)
+            }
+        }) else { return }
+        autonomic = states
+
         // ADDITIVE advanced readouts, computed on-demand from the SAME `rr` (no extra fetch, no
         // DB / schema change, and no effect on the 0..3 score above). Each engine returns nil when
         // its own gate is not met (Baevsky needs >= 20 clean beats; freq-HRV needs >= 60 s span),
@@ -199,6 +218,14 @@ struct StressView: View {
         }) else { return }
         stressIndex = advanced.index
         freqHRV = advanced.freq
+
+        // Resilience last: it reads up to thirteen earlier days (memoised per day), so it must not hold
+        // up anything above. The card shows a spinner in its place until this lands.
+        let twoWeeks = await AutonomicStressHistory.shared.resilience(
+            repo: repo, today: states, startOfToday: startOfDay, calendar: cal, personalFloorHR: personalFloor)
+        guard !Task.isCancelled else { return }
+        resilience = twoWeeks
+        resilienceLoaded = true
     }
 
     /// Recompute the cached `StressModel` only when (repo.days, storedSeries)
@@ -246,6 +273,13 @@ struct StressView: View {
                     .staggeredAppear(index: 2)
             } else if let daytime, !daytime.scored.isEmpty {
                 daytimeSection(daytime)
+                    .staggeredAppear(index: 2)
+            }
+
+            // 3b. NOOP Pro stress states + resilience (additive; see AutonomicStressCard).
+            if let autonomic, autonomic.scoredMinutes > 0 {
+                AutonomicStressCard(result: autonomic, resilience: resilience,
+                                    resilienceLoaded: resilienceLoaded)
                     .staggeredAppear(index: 2)
             }
 
